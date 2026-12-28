@@ -1,0 +1,9 @@
+# Fallback for Windows 11 with Smart App Control, which blocks the unsigned
+# libmediapipe.dll of mediapipe >= 0.10.30 (google-ai-edge/mediapipe#6390).
+# Install with: setup.bat --sac
+mediapipe==0.10.21
+opencv-contrib-python==4.11.0.86
+numpy==1.26.4
+sounddevice==0.5.6
+PySide6-Essentials==6.9.3
+pytest==9.2.0

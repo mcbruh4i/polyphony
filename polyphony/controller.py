@@ -1,0 +1,262 @@
+"""The performance state machine. No Qt, camera or audio here, so it is fully testable."""
+import math
+
+from . import config, gestures, music, recording
+
+LIVE, REPLAY = "live", "replay"
+STOP_RELEASE, LAYER_RELEASE = 0.15, 0.35
+
+
+class Controller:
+    def __init__(self, input_mode: str = "camera"):
+        self.input_mode = input_mode
+        self.mode = LIVE
+        self.chord = None
+        self.notes = None
+        self.layers = 1
+        self.intensity = config.DEFAULT_INTENSITY
+        self.release = STOP_RELEASE
+        self.tracker = gestures.HandTracker()
+        self.shapes = gestures.ShapeReader()
+        self.debounce = gestures.Debouncer()
+        self.recorder = recording.Recorder()
+        self.take = None
+        self.arrangements = None
+        self.version = "live"
+        self.hands = {}
+        self.shape = None                 # latest raw reading of the left hand
+        self.message = ""
+        self.changed_at = None            # time of the last audible chord change
+        self._blocked = None              # shape ignored after Stop until the hand changes
+        self._left_seen = 0.0
+        self._last_frame = None
+        self._last_intensity_at = None
+        self._keys = []
+        self._key_released_at = None
+        self._replay_start = 0.0
+        self._replay_take = None
+
+    # ----- output ---------------------------------------------------------
+    @property
+    def audible_layers(self) -> int:
+        return self.layers if self.chord else 0
+
+    def state(self) -> dict:
+        return {"input": self.input_mode, "chord": self.chord, "notes": self.notes,
+                "layers": self.layers, "intensity": self.intensity}
+
+    def _set_chord(self, now, chord) -> None:
+        if chord is None:
+            if self.chord is not None:
+                self.release = STOP_RELEASE
+            self.chord = self.notes = None
+        elif chord != self.chord:
+            previous = (self.chord, self.notes) if self.chord else None
+            self.notes = music.next_live(previous, chord)
+            self.chord = chord
+            self.changed_at = now
+
+    def _set_layers(self, layers) -> None:
+        if layers < self.layers:
+            self.release = LAYER_RELEASE
+        self.layers = layers
+
+    def _record(self, now) -> None:
+        if self.recorder.active and not self.recorder.update(now, self.state()):
+            self.finish_recording(now)
+
+    # ----- camera ---------------------------------------------------------
+    def on_hands(self, now: float, hands, width: int, height: int) -> None:
+        self._last_frame = now
+        self.hands = self.tracker.update(now, hands, width)
+        if self.input_mode != "camera" or self.mode != LIVE:
+            return
+        left, right = self.hands.get("left"), self.hands.get("right")
+        if right is not None:
+            y = float(gestures.palm_center(right)[1]) / height
+            self._set_layers(gestures.layers_for_height(y, self.layers))
+        if left is not None and right is not None:
+            distance = float(math.dist(gestures.palm_center(left), gestures.palm_center(right))) / width
+            dt = 0.033 if self._last_intensity_at is None else now - self._last_intensity_at
+            self._last_intensity_at = now
+            alpha = 1.0 - math.exp(-max(dt, 0.0) / 0.08)
+            self.intensity += alpha * (gestures.intensity_for_distance(distance) - self.intensity)
+        if left is not None:
+            self._left_seen = now
+            self._on_shape(now, self.shapes.read(left))
+        else:
+            self.shape = None
+            self.debounce.interrupt()
+        self._record(now)
+
+    def _on_shape(self, now, shape) -> None:
+        self.shape = shape
+        if shape == gestures.AMBIGUOUS:
+            self.debounce.interrupt()
+            return
+        if self._blocked is not None:
+            if shape == self._blocked:
+                return
+            self._blocked = None
+        hold = config.FIST_HOLD if shape == gestures.FIST else config.CHORD_HOLD
+        if self.debounce.update(now, shape, hold) or (self.chord is None and shape == self.debounce.value):
+            self._set_chord(now, gestures.SHAPE_CHORD.get(shape))
+
+    # ----- keyboard -------------------------------------------------------
+    def key_down(self, now: float, chord: str) -> None:
+        if self.input_mode != "keyboard" or self.mode != LIVE:
+            return
+        if chord in self._keys:
+            self._keys.remove(chord)
+        self._keys.append(chord)
+        self._key_released_at = None
+        self._set_chord(now, chord)
+        self._record(now)
+
+    def key_up(self, now: float, chord: str) -> None:
+        if chord not in self._keys:
+            return
+        self._keys.remove(chord)
+        if self._keys:
+            self._set_chord(now, self._keys[-1])
+            self._record(now)
+        else:
+            self._key_released_at = now
+
+    def release_keys(self, now: float) -> None:
+        for chord in list(self._keys):
+            self.key_up(now, chord)
+
+    def step_layers(self, now: float, delta: int) -> None:
+        if self.mode == LIVE:
+            self._set_layers(max(1, min(4, self.layers + delta)))
+            self._record(now)
+
+    def step_intensity(self, now: float, delta: float) -> None:
+        if self.mode == LIVE:
+            self.intensity = max(0.0, min(1.0, self.intensity + delta))
+            self._record(now)
+
+    def set_input_mode(self, now: float, mode: str) -> None:
+        if mode == self.input_mode:
+            return
+        self.stop(now)
+        self.input_mode = mode
+        self.tracker.reset()
+        self.hands, self._last_frame = {}, None
+        self._blocked = None
+
+    # ----- time -----------------------------------------------------------
+    def tick(self, now: float) -> None:
+        if self.mode == REPLAY:
+            self._tick_replay(now)
+            return
+        if self.input_mode == "keyboard":
+            if self._key_released_at is not None and now - self._key_released_at >= config.KEY_RELEASE_GRACE:
+                self._key_released_at = None
+                self._set_chord(now, None)
+        else:
+            stalled = self._last_frame is not None and now - self._last_frame > config.FRAME_STALL
+            gone = now - self._left_seen > config.HAND_GRACE
+            if stalled:
+                self.hands = {}
+            if self.chord is not None and (stalled or gone):
+                self._set_chord(now, None)
+                self.debounce.reset()
+                self.shapes.reset()
+        self._record(now)
+
+    # ----- transport ------------------------------------------------------
+    def stop(self, now: float) -> None:
+        """Highest priority: silence, end replay and recording, do not retrigger a held pose."""
+        if self.recorder.active:
+            self.recorder.update(now, {**self.state(), "chord": None})
+            self.finish_recording(now)
+        self.mode = LIVE
+        self._keys, self._key_released_at = [], None
+        self._blocked = self.shape if self.input_mode == "camera" else None
+        self.debounce.reset()
+        self._set_chord(now, None)
+        self.release = STOP_RELEASE
+
+    def toggle_record(self, now: float) -> None:
+        if self.recorder.active:
+            self.finish_recording(now)
+        elif self.mode == LIVE:
+            self.recorder.start(now, self.state())
+            self.message = "Recording (30 s max)"
+
+    def finish_recording(self, now: float) -> None:
+        take = self.recorder.stop(now)
+        if take is None:
+            return
+        self.take, self.arrangements, self.version = take, None, "live"
+        try:
+            recording.save(take)
+            self.message = f"Saved {take['duration']:.1f} s take"
+        except OSError as error:
+            self.message = f"Take kept in memory, not saved: {error}"
+
+    def _ensure_take(self) -> bool:
+        if self.take is None:
+            try:
+                self.take = recording.load()
+            except FileNotFoundError:
+                self.message = "Nothing recorded yet. Press Record."
+                return False
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                self.message = f"Cannot read recording: {error}"
+                return False
+        return True
+
+    def optimize(self, now: float) -> None:
+        if self.recorder.active:
+            self.finish_recording(now)
+        if not self._ensure_take():
+            return
+        self.arrangements = recording.compare(self.take)
+        live, exact = self.arrangements["live"], self.arrangements["exact"]
+        same = abs(live["cost"] - exact["cost"]) < 1e-9
+        self.message = ("Both methods cost the same on this take" if same else
+                        f"Exact search saves {live['cost'] - exact['cost']:.1f} cost")
+
+    def replay(self, now: float, version: str = None) -> None:
+        if self.recorder.active:
+            self.finish_recording(now)
+        if not self._ensure_take():
+            return
+        self.stop(now)
+        self.version = version or self.version
+        if self.version == "exact" and self.arrangements is None:
+            self.optimize(now)
+        self._replay_take = self.arrangements["exact"]["take"] if self.version == "exact" else self.take
+        self.mode, self._replay_start = REPLAY, now
+        self.message = "Replaying " + ("B · exact offline" if self.version == "exact" else "A · as played")
+        self._tick_replay(now)
+
+    def toggle_version(self, now: float) -> None:
+        self.replay(now, "exact" if self.version == "live" else "live")
+
+    def _tick_replay(self, now: float) -> None:
+        t = now - self._replay_start
+        if t >= self._replay_take["duration"]:
+            self.mode = LIVE
+            self._set_chord(now, None)
+            self.message = "Replay finished"
+            self._left_seen = 0.0
+            self.debounce.reset()
+            self._blocked = self.shape
+            return
+        event = recording.event_at(self._replay_take, t)
+        if event is None:
+            return
+        notes = tuple(event["notes"]) if event["notes"] else None
+        if event["chord"] != self.chord or notes != self.notes:
+            if event["chord"] is None:
+                self.release = STOP_RELEASE
+            else:
+                self.changed_at = now
+            self.chord, self.notes = event["chord"], notes
+        if event["chord"]:
+            self._set_layers(max(1, event["layers"]))
+        self.intensity = event["intensity"]

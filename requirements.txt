@@ -1,0 +1,7 @@
+# Tested on Python 3.11 (64-bit). See THIRD_PARTY.md for why these exact versions.
+mediapipe==0.10.33
+opencv-contrib-python==4.14.0.94
+numpy==2.4.6
+sounddevice==0.5.6
+PySide6-Essentials==6.9.3
+pytest==9.2.0
