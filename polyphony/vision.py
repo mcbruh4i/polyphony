@@ -1,19 +1,34 @@
 """Camera capture and hand landmarking on two threads joined by a one-slot mailbox."""
+import os
 import sys
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from . import config
 
+# Opening a webcam through Media Foundation can take many seconds without this. Must precede cv2.
+os.environ.setdefault("OPENCV_VIDEOIO_MSMF_ENABLE_HW_TRANSFORMS", "0")
+
+BLUE_LIGHT = ((0, (7, 8, 13)), (60, (14, 24, 66)), (130, (40, 70, 158)), (200, (104, 136, 204)),
+              (255, (176, 194, 222)))                                          # grey level: RGB
+WINDOWS_BLOCKED_DLL = 4551
+
+
+def blue_light_table() -> np.ndarray:
+    grey = [g for g, _ in BLUE_LIGHT]
+    channels = [np.interp(np.arange(256), grey, [rgb[c] for _, rgb in BLUE_LIGHT]) for c in (2, 1, 0)]
+    return np.stack(channels, axis=1).astype(np.uint8).reshape(256, 1, 3)
+
 
 @dataclass
 class VisionResult:
     seq: int
     captured_at: float
-    frame: np.ndarray                              # mirrored BGR, the same pixels the model saw
+    picture: np.ndarray                            # mirrored, toned BGR for display; same geometry as the model saw
     hands: list = field(default_factory=list)      # [(label, score, (21, 2) pixel array)]
     inference_ms: float = 0.0
 
@@ -27,7 +42,8 @@ class VisionWorker:
         self.status, self.error = "Starting camera...", ""
         self.frames_captured = 0
         self.frames_processed = 0
-        self.inference_times = []
+        self.inference_times = deque(maxlen=600)
+        self.capture_times = deque(maxlen=30)
         self._slot = None
         self._ready = threading.Event()
         self._quit = threading.Event()
@@ -40,7 +56,19 @@ class VisionWorker:
         self._quit.set()
         self._ready.set()
         for thread in self._threads:
-            thread.join(timeout=2.0)
+            thread.join(timeout=0.5)               # daemons; a stuck driver must not freeze the window
+
+    @property
+    def camera_fps(self) -> float:
+        times = tuple(self.capture_times)
+        return (len(times) - 1) / (times[-1] - times[0]) if len(times) > 5 else 0.0
+
+    def _hint(self, grey) -> str:
+        if grey.mean() < 6:
+            return "The camera picture is black. Check the lens cover or privacy switch."
+        if 0 < self.camera_fps < 14:
+            return f"The camera only delivers {self.camera_fps:.0f} fps. More light usually helps."
+        return ""
 
     def _fail(self, message: str) -> None:
         self.error = self.error or message
@@ -68,7 +96,7 @@ class VisionWorker:
             import cv2
             capture = self._open(cv2)
             if capture is None or not capture.isOpened():
-                self._fail("No camera found. Close other camera apps, then press K twice.")
+                self._fail("No camera found. Close other camera apps, then press K to retry.")
                 return
             failures = 0
             next_frame = time.monotonic()
@@ -91,7 +119,9 @@ class VisionWorker:
                     height = round(frame.shape[0] * config.CAMERA_WIDTH / frame.shape[1])
                     frame = cv2.resize(frame, (config.CAMERA_WIDTH, height))
                 self.frames_captured += 1
-                self._slot = (self.frames_captured, time.monotonic(), cv2.flip(frame, 1))
+                now = time.monotonic()
+                self.capture_times.append(now)
+                self._slot = (self.frames_captured, now, cv2.flip(frame, 1))
                 self._ready.set()
             capture.release()
         except Exception as error:
@@ -110,7 +140,7 @@ class VisionWorker:
                 base_options=mp.tasks.BaseOptions(model_asset_buffer=config.MODEL_PATH.read_bytes()),
                 running_mode=vision.RunningMode.VIDEO, num_hands=2)
             with vision.HandLandmarker.create_from_options(options) as landmarker:
-                last_seq, last_ms = 0, -1
+                last_seq, last_ms, tone = 0, -1, blue_light_table()
                 while not self._quit.is_set():
                     self._ready.wait(0.1)
                     self._ready.clear()
@@ -129,8 +159,11 @@ class VisionWorker:
                               np.array([(p.x * width, p.y * height) for p in marks], np.float32))
                              for side, marks in zip(found.handedness, found.hand_landmarks)]
                     self.frames_processed += 1
-                    self.inference_times = (self.inference_times + [elapsed])[-600:]
-                    self.latest = VisionResult(last_seq, captured_at, frame, hands, elapsed)
-                    self.status = ""
+                    self.inference_times.append(elapsed)
+                    grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                    self.latest = VisionResult(last_seq, captured_at, cv2.applyColorMap(grey, tone), hands, elapsed)
+                    self.status = self._hint(grey)
         except Exception as error:
+            if getattr(error, "winerror", None) == WINDOWS_BLOCKED_DLL:
+                error = "Windows Smart App Control blocked MediaPipe. Close the app and run: setup.bat --sac"
             self._fail(f"Hand tracking unavailable: {error}")

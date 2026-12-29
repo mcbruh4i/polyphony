@@ -108,6 +108,18 @@ def next_live(previous, chord: str) -> tuple:
     return _as_tuple(voicings(chord)[best])
 
 
+def avoided_leap(previous_notes, chord: str, notes):
+    """When an inversion spares the bass a jump, returns (root note, semitones it would have moved)."""
+    root = CHORDS[chord][0]
+    if notes[0] % 12 == root:
+        return None
+    before = previous_notes[0]
+    target = min((n for n in range(RANGES[0][0], RANGES[0][1] + 1) if n % 12 == root),
+                 key=lambda n: abs(n - before))
+    would_move, moved = abs(target - before), abs(notes[0] - before)
+    return (target, would_move) if would_move - moved >= 3 else None
+
+
 def solve_live(chords) -> list:
     result, previous = [], None
     for chord in chords:

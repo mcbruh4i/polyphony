@@ -26,11 +26,17 @@ def _from_vertical(vector) -> float:
     return math.degrees(math.atan2(float(vector[0]), -float(vector[1])))
 
 
+def palm_size(points: np.ndarray) -> float:
+    """Hand scale in pixels; the larger of palm length and width survives a turned hand."""
+    length = float(np.linalg.norm(points[9] - points[0]))
+    return max(length, 1.05 * float(np.linalg.norm(points[5] - points[17])), 1.0)
+
+
 def features(points: np.ndarray) -> dict:
     """points: (21, 2) in pixels. Pixels, not normalised units, so angles are undistorted."""
     wrist = points[0]
     width = float(np.linalg.norm(points[5] - points[17]))
-    size = max(float(np.linalg.norm(points[9] - wrist)), 1.05 * width, 1.0)
+    size = palm_size(points)
     openness = []
     for mcp, pip, dip, tip in FINGERS:
         straight = _ramp(_angle(points[mcp], points[pip], points[dip]), config.PIP_ANGLE_RANGE)
@@ -116,10 +122,11 @@ class HandTracker:
 
     def __init__(self):
         self.swap = False
-        self._last = {"left": None, "right": None}    # (time, smoothed points)
+        self.reset()
 
     def reset(self) -> None:
-        self._last = {"left": None, "right": None}
+        self._last = {"left": None, "right": None}    # (time, smoothed points)
+        self._disagree_since = None
 
     def _user_side(self, label: str) -> str:
         # MediaPipe names the hand as seen in an unmirrored image; we feed it a mirrored one.
@@ -133,7 +140,7 @@ class HandTracker:
         cost = 0.25 * score if self._user_side(label) != side else 0.0
         last = self._last[side]
         if last is None or now - last[0] > config.TRACK_MEMORY:
-            return cost + 0.20
+            return cost + 0.35                        # dearer than one bad label on a tracked hand
         return cost + float(np.linalg.norm(points[0] - last[1][0])) / width
 
     def update(self, now: float, hands, width: int) -> dict:
@@ -147,6 +154,14 @@ class HandTracker:
         if not options:
             return {}
         best = min(options, key=lambda o: sum(self._cost(s, h, now, width) for s, h in o.items()))
+        # Continuity wins for a few frames, but labels that keep contradicting every role win in the end.
+        if all(self._user_side(hand[0]) != side for side, hand in best.items()):
+            self._disagree_since = now if self._disagree_since is None else self._disagree_since
+            if now - self._disagree_since >= config.ROLE_DISAGREE:
+                self.reset()
+                return self.update(now, hands, width)
+        else:
+            self._disagree_since = None
         result = {}
         for side, (_, _, points) in best.items():
             last = self._last[side]
@@ -172,5 +187,9 @@ def layers_for_height(y: float, current: int) -> int:
     return level
 
 
-def intensity_for_distance(distance: float) -> float:
-    return _ramp(distance, config.DISTANCE_RANGE)
+def intensity_for_hands(left: np.ndarray, right: np.ndarray, width: int) -> float:
+    """Spread in palm lengths, so the same arm movement sounds the same near and far."""
+    size = (palm_size(left) + palm_size(right)) / 2
+    low, high = config.SPREAD_RANGE
+    high = max(low + 0.5, min(high, config.SPREAD_REACH * width / size))
+    return _ramp(math.dist(palm_center(left), palm_center(right)) / size, (low, high))

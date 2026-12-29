@@ -29,7 +29,7 @@ def main() -> int:
     wait(engine, 2.0, send=True)
     playing = float(engine.block[14])
     print("Now the control process goes quiet; the chord must stop by itself.")
-    wait(engine, 1.5, send=False)
+    wait(engine, 2.0, send=False)
     after = float(engine.block[14])
     print(f"peak while playing {playing:.3f}, peak after watchdog {after}")
     print(engine.stats())

@@ -137,3 +137,87 @@ def test_distance_controls_intensity():
     control.tracker.reset()
     feed(control, 20.0, [detection("C", center=(60, 360)), detection("G", "right", (600, 300))], 0.6)
     assert control.intensity > near + 0.5
+
+
+@pytest.mark.parametrize("misread_frames", [1, 2, 3])
+def test_stop_survives_misread_frames(misread_frames):
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C")], 0.5)
+    control.stop(now)
+    now, _ = feed(control, now, [detection("C")], 0.3)
+    now, _ = feed(control, now, [detection("Dm")], misread_frames * FRAME)
+    _, changes = feed(control, now, [detection("C")], 1.0)
+    assert changes == []
+
+
+@pytest.mark.parametrize("at_stop,afterwards", [
+    (detection(fingers=(1, 0, 1, 0)), detection("C")),          # unreadable frame, pose still held
+    (detection("Dm"), detection("Dm")),                         # half way into the next chord
+])
+def test_stop_at_an_awkward_moment_stays_silent(at_stop, afterwards):
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C")], 0.5)
+    now, _ = feed(control, now, [at_stop], 2 * FRAME)
+    control.stop(now)
+    _, changes = feed(control, now, [afterwards], 1.5)
+    assert changes == []
+
+
+def test_after_stop_a_fist_or_a_lowered_hand_rearms_the_same_pose():
+    for pause in ([detection("fist")], []):
+        control = Controller()
+        now, _ = feed(control, 10.0, [detection("C")], 0.5)
+        control.stop(now)
+        now, _ = feed(control, now, pause, 0.8)
+        _, changes = feed(control, now, [detection("C")], 0.4)
+        assert changes == ["C"]
+
+
+def swapped(hand):
+    return ({"Left": "Right", "Right": "Left"}[hand[0]], *hand[1:])
+
+
+def test_wrong_labels_at_first_sight_are_corrected():
+    left, right = detection("C", "left", (150, 360)), detection("G", "right", (500, 250))
+    control, now = Controller(), 10.0
+    for _ in range(3):
+        control.on_hands(now, [swapped(left), swapped(right)], 640, 480)
+        now += FRAME
+    feed(control, now, [left, right], 1.0)
+    assert control.hands["left"][0, 0] < 320 < control.hands["right"][0, 0]
+
+
+def test_one_bad_label_on_a_lone_hand_changes_nothing():
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C", center=(200, 150))], 0.5)
+    control.on_hands(now, [swapped(detection("C", center=(200, 150)))], 640, 480)
+    assert list(control.hands) == ["left"] and control.layers == 1
+
+
+@pytest.mark.parametrize("angle", [35, 50, 65, 75])
+def test_am_works_when_the_whole_hand_leans(angle):
+    points = make_hand(fingers=(1, 1, 0, 0))
+    turn = np.radians(angle)
+    matrix = np.array(((np.cos(turn), -np.sin(turn)), (np.sin(turn), np.cos(turn))))
+    leaning = ((points - points[0]) @ matrix.T + points[0]).astype(np.float32)
+    assert gestures.ShapeReader().read(leaning) == "2t"
+
+
+def test_same_arm_movement_sounds_the_same_near_and_far():
+    results = []
+    for palm in (140, 90, 54):                          # pixels: roughly 0.45, 0.6 and 1.0 m away
+        for spread in (2.0, 5.5):
+            half = spread * palm / 2
+            control = Controller()
+            feed(control, 10.0, [detection("C", center=(320 - half, 300), size=palm),
+                                 detection("G", "right", (320 + half, 300), size=palm)], 0.8)
+            results.append(control.intensity)
+    assert max(results[0::2]) < 0.2 and min(results[1::2]) > 0.95
+
+
+def test_the_next_visitor_starts_from_one_voice():
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C"), detection("G", "right", (480, 120))], 0.6)
+    assert control.layers == 4 and not control.idle
+    now, _ = feed(control, now, [], 7.0)
+    assert control.layers == 1 and control.idle

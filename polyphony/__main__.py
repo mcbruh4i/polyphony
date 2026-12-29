@@ -8,6 +8,7 @@ def main() -> int:
     parser.add_argument("--video", help="use a video file instead of a camera (testing)")
     parser.add_argument("--keyboard", action="store_true", help="start in keyboard mode, no camera or model")
     parser.add_argument("--fullscreen", action="store_true")
+    parser.add_argument("--windowed", action="store_true", help="1280x720 window instead of maximised")
     args = parser.parse_args()
 
     sys.setswitchinterval(0.001)          # hand GIL over quickly between vision and painting
@@ -28,7 +29,12 @@ def main() -> int:
     stage = Stage(Controller("keyboard" if args.keyboard else "camera"), audio,
                   lambda: VisionWorker(args.camera, args.video))
     stage.resize(1280, 720)
-    stage.showFullScreen() if args.fullscreen else stage.show()
+    if args.fullscreen:
+        stage.showFullScreen()
+    elif args.windowed:
+        stage.show()
+    else:
+        stage.showMaximized()
     try:
         return app.exec()
     finally:

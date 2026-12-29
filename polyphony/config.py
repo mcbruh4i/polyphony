@@ -13,7 +13,7 @@ REACH_RANGE = (1.0, 1.25)
 FINGER_OPEN, FINGER_CLOSED = 0.70, 0.45
 THUMB_IN, THUMB_OUT = 0.0, 0.15
 TILT_ENTER, TILT_EXIT = 30.0, 20.0
-MAX_ROLL = 60.0
+MAX_ROLL = 80.0
 
 # Timing (seconds)
 SMOOTH_TAU = 0.040
@@ -21,6 +21,9 @@ CHORD_HOLD = 0.120
 FIST_HOLD = 0.080
 HAND_GRACE = 0.450
 TRACK_MEMORY = 0.400
+ROLE_DISAGREE = 0.300               # labels must contradict the roles this long before a swap
+STOP_GUARD = 0.500                  # poses showing right after Stop are not a request to play
+IDLE_RESET = 6.0                    # nobody in view: next visitor starts from one voice
 FRAME_STALL = 0.400
 KEY_RELEASE_GRACE = 0.120
 MAX_RECORD = 30.0
@@ -28,6 +31,7 @@ MAX_RECORD = 30.0
 # Right hand height (0 = top of frame) at which layers 2, 3, 4 enter
 LAYER_LINES = (0.68, 0.53, 0.38)
 LAYER_HYSTERESIS = 0.03
-# Distance between palms, as a fraction of frame width, mapped to intensity 0..1
-DISTANCE_RANGE = (0.20, 0.68)
+# Distance between palms in palm lengths (about 20 cm to 55 cm), mapped to intensity 0..1
+SPREAD_RANGE = (2.0, 5.5)
+SPREAD_REACH = 0.62                 # full intensity never needs more than this share of the frame
 DEFAULT_INTENSITY = 0.7

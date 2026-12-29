@@ -99,3 +99,43 @@ def test_keyboard_release_fades_and_has_no_hand_timeout():
     assert control.chord == "C"
     control.tick(60.2)
     assert control.chord is None and control.audible_layers == 0
+
+
+def test_an_empty_take_never_replaces_a_good_one(tmp_path, monkeypatch):
+    path = tmp_path / "last.json"
+    monkeypatch.setattr(recording.save, "__defaults__", (path,))
+    control = Controller("keyboard")
+    control.toggle_record(0.0)
+    control.key_down(0.1, "C")
+    control.tick(2.0)
+    control.toggle_record(2.0)
+    good = path.read_text()
+    control.key_up(2.1, "C")
+    control.tick(3.0)
+    control.toggle_record(4.0)
+    control.toggle_record(4.3)
+    assert path.read_text() == good and control.take["events"][-1]["chord"] == "C"
+    assert "kept" in control.message
+
+
+def test_record_during_replay_starts_a_new_take_and_stop_clears_the_message():
+    control = Controller("keyboard")
+    control.take = keyboard_take(["C", "Am"])
+    control.replay(100.0)
+    control.stop(100.5)
+    assert control.message == ""
+    control.replay(101.0)
+    control.toggle_record(101.5)
+    assert control.recorder.active and control.mode == "live" and control.chord is None
+
+
+def test_comparison_leaves_the_stage_when_someone_plays_again():
+    control = Controller("keyboard")
+    control.take = keyboard_take(["F", "G", "C"])
+    control.optimize(0.0)
+    assert control.comparing
+    control.replay(1.0, "exact")
+    assert control.comparing
+    control.stop(2.0)
+    control.key_down(3.0, "C")
+    assert not control.comparing

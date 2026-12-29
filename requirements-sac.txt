@@ -1,9 +1,38 @@
-# Fallback for Windows 11 with Smart App Control, which blocks the unsigned
-# libmediapipe.dll of mediapipe >= 0.10.30 (google-ai-edge/mediapipe#6390).
-# Install with: setup.bat --sac
+# Fallback for Windows 11 Smart App Control, which blocks the unsigned DLL of newer
+# MediaPipe builds (google-ai-edge/mediapipe#6390). setup.bat switches to it by itself.
+absl-py==2.5.1
+attrs==26.1.0
+cffi==2.1.1
+colorama==0.4.6 ; sys_platform == 'win32'
+contourpy==1.3.3
+cycler==0.12.1
+flatbuffers==26.12.11
+fonttools==4.69.1
+iniconfig==2.3.1
+jax==0.5.3 ; python_full_version >= '3.13'
+jax==0.7.1 ; python_full_version < '3.13'
+jaxlib==0.5.3 ; python_full_version >= '3.13'
+jaxlib==0.7.1 ; python_full_version < '3.13'
+kiwisolver==1.5.1
+matplotlib==3.11.2
 mediapipe==0.10.21
-opencv-contrib-python==4.11.0.86
+ml-dtypes==0.4.1 ; python_full_version >= '3.13'
+ml-dtypes==0.5.4 ; python_full_version < '3.13'
 numpy==1.26.4
-sounddevice==0.5.6
-PySide6-Essentials==6.9.3
+opencv-contrib-python==4.11.0.86
+opt-einsum==3.4.0
+packaging==26.4
+pillow==13.0.0
+pluggy==1.7.0
+protobuf==4.25.9
+pycparser==3.12 ; implementation_name != 'PyPy'
+pygments==2.21.1
+pyparsing==3.3.4
+pyside6-essentials==6.9.3
 pytest==9.2.0
+python-dateutil==4.0.0
+scipy==1.17.1
+sentencepiece==0.2.3
+shiboken6==6.9.3
+sounddevice==0.5.6
+tzdata==2026.6

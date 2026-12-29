@@ -86,3 +86,19 @@ def test_reproducible_difference_f_g_c():
     assert music.weighted_cost(phrase, live) == pytest.approx(18.5)
     assert music.weighted_cost(phrase, exact) == pytest.approx(15.5)
     assert sum(music.raw_motion(live)) == 18 and sum(music.raw_motion(exact)) == 11
+
+
+def test_avoided_leap_is_reported_only_for_a_real_inversion():
+    live = music.solve_live(["C", "Am", "F", "G"])
+    assert music.chord_label("F", live[2]) == "F/A"
+    assert music.avoided_leap(live[1], "F", live[2]) == (53, 8)      # A2 stays instead of jumping to F3
+    assert music.avoided_leap(live[0], "Am", live[1]) is None        # root position
+    rng = random.Random(4)
+    for _ in range(100):
+        phrase = random_phrase(rng, 8)
+        notes = music.solve_live(phrase)
+        for i in range(1, 8):
+            saved = music.avoided_leap(notes[i - 1], phrase[i], notes[i])
+            if saved:
+                assert notes[i][0] % 12 != music.CHORDS[phrase[i]][0]
+                assert saved[1] - abs(notes[i][0] - notes[i - 1][0]) >= 3

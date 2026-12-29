@@ -22,13 +22,16 @@ class Controller:
         self.recorder = recording.Recorder()
         self.take = None
         self.arrangements = None
+        self.comparing = False            # show the comparison until someone plays again
         self.version = "live"
         self.hands = {}
         self.shape = None                 # latest raw reading of the left hand
         self.message = ""
         self.changed_at = None            # time of the last audible chord change
-        self._blocked = None              # shape ignored after Stop until the hand changes
+        self.idle = True                  # nobody in view; the stage shows its guide again
+        self._quiet_until = 0.0           # after Stop, poses only set the baseline until this time
         self._left_seen = 0.0
+        self._hands_seen = 0.0
         self._last_frame = None
         self._last_intensity_at = None
         self._keys = []
@@ -53,6 +56,7 @@ class Controller:
         elif chord != self.chord:
             previous = (self.chord, self.notes) if self.chord else None
             self.notes = music.next_live(previous, chord)
+            self.comparing = False
             self.chord = chord
             self.changed_at = now
 
@@ -69,6 +73,8 @@ class Controller:
     def on_hands(self, now: float, hands, width: int, height: int) -> None:
         self._last_frame = now
         self.hands = self.tracker.update(now, hands, width)
+        if self.hands:
+            self._hands_seen, self.idle = now, False
         if self.input_mode != "camera" or self.mode != LIVE:
             return
         left, right = self.hands.get("left"), self.hands.get("right")
@@ -76,11 +82,11 @@ class Controller:
             y = float(gestures.palm_center(right)[1]) / height
             self._set_layers(gestures.layers_for_height(y, self.layers))
         if left is not None and right is not None:
-            distance = float(math.dist(gestures.palm_center(left), gestures.palm_center(right))) / width
+            target = gestures.intensity_for_hands(left, right, width)
             dt = 0.033 if self._last_intensity_at is None else now - self._last_intensity_at
             self._last_intensity_at = now
             alpha = 1.0 - math.exp(-max(dt, 0.0) / 0.08)
-            self.intensity += alpha * (gestures.intensity_for_distance(distance) - self.intensity)
+            self.intensity += alpha * (target - self.intensity)
         if left is not None:
             self._left_seen = now
             self._on_shape(now, self.shapes.read(left))
@@ -94,12 +100,11 @@ class Controller:
         if shape == gestures.AMBIGUOUS:
             self.debounce.interrupt()
             return
-        if self._blocked is not None:
-            if shape == self._blocked:
-                return
-            self._blocked = None
+        if now < self._quiet_until:
+            self.debounce.reset(shape)
+            return
         hold = config.FIST_HOLD if shape == gestures.FIST else config.CHORD_HOLD
-        if self.debounce.update(now, shape, hold) or (self.chord is None and shape == self.debounce.value):
+        if self.debounce.update(now, shape, hold):
             self._set_chord(now, gestures.SHAPE_CHORD.get(shape))
 
     # ----- keyboard -------------------------------------------------------
@@ -144,7 +149,15 @@ class Controller:
         self.input_mode = mode
         self.tracker.reset()
         self.hands, self._last_frame = {}, None
-        self._blocked = None
+        self.debounce.reset()
+        self._quiet_until = 0.0
+        self.layers, self.intensity = 1, config.DEFAULT_INTENSITY
+
+    def swap_hands(self, now: float) -> None:
+        self.stop(now)
+        self.tracker.swap = not self.tracker.swap
+        self.tracker.reset()
+        self.message = "Hands swapped" if self.tracker.swap else "Hands back to normal"
 
     # ----- time -----------------------------------------------------------
     def tick(self, now: float) -> None:
@@ -160,35 +173,49 @@ class Controller:
             gone = now - self._left_seen > config.HAND_GRACE
             if stalled:
                 self.hands = {}
-            if self.chord is not None and (stalled or gone):
+            if stalled or gone:
                 self._set_chord(now, None)
                 self.debounce.reset()
                 self.shapes.reset()
+            if now - self._hands_seen > config.IDLE_RESET and not self.idle and not self.recorder.active:
+                self.idle = True
+                self.layers, self.intensity = 1, config.DEFAULT_INTENSITY
         self._record(now)
 
     # ----- transport ------------------------------------------------------
     def stop(self, now: float) -> None:
         """Highest priority: silence, end replay and recording, do not retrigger a held pose."""
+        self.message = ""
         if self.recorder.active:
             self.recorder.update(now, {**self.state(), "chord": None})
             self.finish_recording(now)
         self.mode = LIVE
         self._keys, self._key_released_at = [], None
-        self._blocked = self.shape if self.input_mode == "camera" else None
-        self.debounce.reset()
+        self._ignore_held_pose(now)
         self._set_chord(now, None)
         self.release = STOP_RELEASE
+
+    def _ignore_held_pose(self, now: float) -> None:
+        """The pose already in the air stays silent until a different one, a fist or no hand is seen."""
+        held = self.debounce.value or (self.shape if self.shape != gestures.AMBIGUOUS else None)
+        self.debounce.reset(held)
+        self._quiet_until = now + config.STOP_GUARD
 
     def toggle_record(self, now: float) -> None:
         if self.recorder.active:
             self.finish_recording(now)
-        elif self.mode == LIVE:
-            self.recorder.start(now, self.state())
-            self.message = "Recording (30 s max)"
+            return
+        if self.mode == REPLAY:
+            self.stop(now)
+        self.recorder.start(now, self.state())
+        self.message = "Recording (30 s max)"
 
     def finish_recording(self, now: float) -> None:
         take = self.recorder.stop(now)
         if take is None:
+            return
+        if not any(event["chord"] for event in take["events"]):
+            self.message = "Nothing was played. The previous take is kept."
             return
         self.take, self.arrangements, self.version = take, None, "live"
         try:
@@ -214,11 +241,7 @@ class Controller:
             self.finish_recording(now)
         if not self._ensure_take():
             return
-        self.arrangements = recording.compare(self.take)
-        live, exact = self.arrangements["live"], self.arrangements["exact"]
-        same = abs(live["cost"] - exact["cost"]) < 1e-9
-        self.message = ("Both methods cost the same on this take" if same else
-                        f"Exact search saves {live['cost'] - exact['cost']:.1f} cost")
+        self.arrangements, self.comparing, self.message = recording.compare(self.take), True, ""
 
     def replay(self, now: float, version: str = None) -> None:
         if self.recorder.active:
@@ -231,6 +254,7 @@ class Controller:
             self.optimize(now)
         self._replay_take = self.arrangements["exact"]["take"] if self.version == "exact" else self.take
         self.mode, self._replay_start = REPLAY, now
+        self.comparing = self.arrangements is not None
         self.message = "Replaying " + ("B · exact offline" if self.version == "exact" else "A · as played")
         self._tick_replay(now)
 
@@ -243,9 +267,7 @@ class Controller:
             self.mode = LIVE
             self._set_chord(now, None)
             self.message = "Replay finished"
-            self._left_seen = 0.0
-            self.debounce.reset()
-            self._blocked = self.shape
+            self._ignore_held_pose(now)
             return
         event = recording.event_at(self._replay_take, t)
         if event is None:

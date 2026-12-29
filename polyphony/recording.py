@@ -18,6 +18,9 @@ class Recorder:
         self.active, self.events, self._start = True, [], now
         self._append(0.0, state)
 
+    def elapsed(self, now: float) -> float:
+        return now - self._start
+
     def _append(self, t: float, state: dict) -> None:
         chord = state["chord"]
         self.events.append({
