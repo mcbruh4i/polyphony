@@ -1,9 +1,10 @@
 """Everything drawn on the stage. Reads the stage's state and never changes it."""
+import math
 import time
 from functools import lru_cache
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -26,15 +27,15 @@ VOICE_COLORS = (QColor(58, 98, 240), QColor(74, 168, 240), QColor(170, 152, 255)
 VOICE_WIDTHS = (8.0, 5.0, 3.5, 2.0)
 VOICE_NAMES = ("BASS", "TENOR", "ALTO", "SOPRANO")
 HISTORY = 7.0                                      # seconds visible on the stage
-PITCH_LOW, PITCH_HIGH = 43, 79
+PITCH_LOW, PITCH_HIGH = 40, 81
 FAMILIES = {"serif": ["Instrument Serif", "Georgia", "Times New Roman"],
             "mono": ["IBM Plex Mono", "Consolas", "Courier New"]}
-CAMERA_GUIDE = (("LEFT HAND", "1 finger C · 2 Dm · 2 tilted Am · 3 Em · 4 F · open hand G"),
-                ("", "fist = silence"),
-                ("RIGHT HAND", "raise it to bring in voices, one to four"),
+CAMERA_GUIDE = (("LEFT HAND", "1 finger C · 2 A · 2 tilted Am · 3 Dm · 4 F · open hand G"),
+                ("", "a fist with either hand = silence"),
+                ("RIGHT HAND", "keep it open, raise it to bring in voices"),
                 ("BOTH HANDS", "move them apart to play louder"),
                 ("KEYS", "SPACE silence · S swap hands · K keyboard"))
-KEYBOARD_GUIDE = (("HOLD", "1 C · 2 Dm · Shift+2 Am · 3 Em · 4 F · 5 G"),
+KEYBOARD_GUIDE = (("HOLD", "1 C · 2 A · Shift+2 Am · 3 Dm · 4 F · 5 G"),
                   ("↑ ↓", "bring voices in and out"),
                   ("← →", "softer, louder"),
                   ("SPACE", "silence   ·   K  back to the camera"))
@@ -64,6 +65,18 @@ def with_alpha(color: QColor, alpha: float) -> QColor:
 def pitch_y(note: int, height: float) -> float:
     """Shared by every voice, so path height is the real pitch."""
     return height * (0.76 - 0.42 * (note - PITCH_LOW) / (PITCH_HIGH - PITCH_LOW))
+
+
+def status_word(control) -> str:
+    return getattr(control, "status", None) or ("PLAYING" if control.chord else "READY")
+
+
+def left_tilt(points):
+    """Degrees from vertical, or None when the recogniser does not provide it."""
+    try:
+        return float(gestures.features(points)["tilt"])
+    except (AttributeError, KeyError):
+        return None
 
 
 def make_grain(size=256) -> QPixmap:
@@ -258,6 +271,8 @@ class Scene:
                 role += "  " + (names.get(c.shape) or gestures.SHAPE_CHORD.get(c.shape, ""))
             at = place(points[0]) + QPointF(-50, 28)
             p.drawText(QPointF(max(16.0, at.x()), min(at.y(), self.h - 150)), role)   # never over the buttons
+            if side == "left" and c.mode == ctl.LIVE:
+                self._paint_tilt(p, place(points[0]), left_tilt(points))
         if "right" in c.hands and c.mode == ctl.LIVE:
             p.setFont(font("mono", 11))
             for level, line in enumerate(config.LAYER_LINES, start=2):
@@ -265,6 +280,28 @@ class Scene:
                 p.setPen(QPen(with_alpha(CREAM, 0.6 if c.layers >= level else 0.22), 1))
                 p.drawLine(QPointF(self.w - 34, y), QPointF(self.w - 18, y))
                 p.drawText(QPointF(self.w - 14, y + 4), str(level))
+
+    def _paint_tilt(self, p, wrist, tilt) -> None:
+        """A half dial beside the wrist. Either direction counts, so the threshold is marked on both sides."""
+        if tilt is None:
+            return
+        radius, mark = 28.0, config.TILT_ENTER
+        centre = QPointF(max(16.0 + radius, wrist.x() - 66), min(wrist.y(), self.h - 150))
+
+        def at(degrees, length) -> QPointF:
+            angle = math.radians(degrees)
+            return centre + QPointF(math.sin(angle) * length, -math.cos(angle) * length)
+
+        p.setPen(QPen(with_alpha(CREAM, 0.35), 1))
+        p.drawArc(QRectF(centre.x() - radius, centre.y() - radius, 2 * radius, 2 * radius), 0, 180 * 16)
+        p.drawLine(centre, at(0, radius))
+        p.setPen(QPen(CREAM, 2))
+        for degrees in (-mark, mark):
+            p.drawLine(at(degrees, radius - 5), at(degrees, radius + 5))
+        p.setPen(QPen(CREAM if abs(tilt) >= mark else VOICE_COLORS[1], 2.5))
+        p.drawLine(centre, at(max(-90.0, min(90.0, tilt)), radius - 4))
+        p.setFont(font("mono", 10))
+        p.drawText(at(mark, radius + 9), f"{mark:.0f}°")
 
     # ----- type -----------------------------------------------------------
     def _paint_header(self, p, stage, now) -> None:
@@ -296,8 +333,16 @@ class Scene:
             p.setPen(CREAM)
         if c.chord:
             p.setFont(font("serif", int(168 * unit)))
-            p.drawText(QRect(38, 6, int(self.w * 0.5), int(178 * unit)),
-                       Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, music.chord_label(c.chord, c.notes))
+            metrics = p.fontMetrics()
+            baseline = 6 + (178 * unit - metrics.height()) / 2 + metrics.ascent()
+            p.drawText(QPointF(38, baseline), c.chord)
+            bass = music.chord_label(c.chord, c.notes).partition("/")[2]
+            if bass:
+                x = 38 + metrics.horizontalAdvance(c.chord) + 8 * unit
+                p.setFont(font("serif", int(64 * unit)))
+                p.drawText(QPointF(x, baseline), "/" + bass)
+        p.setFont(font("mono", 16, 4.0))
+        p.drawText(QPointF(42, 6 + 178 * unit + 14), status_word(c))
         if not stage.started:
             p.setFont(font("serif", int(92 * unit)))
             p.drawText(stage.rect().adjusted(0, 0, 0, -int(40 * unit)), Qt.AlignmentFlag.AlignCenter,

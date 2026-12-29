@@ -4,21 +4,22 @@ State = one valid (bass, tenor, alto, soprano) tuple of MIDI notes for a chord.
 Live picks the cheapest next state; exact minimises the same cost over the whole phrase.
 """
 from functools import lru_cache
+from itertools import combinations, product
 
 import numpy as np
 
-CHORDS = {"C": (0, 4, 7), "Dm": (2, 5, 9), "Em": (4, 7, 11),
-          "F": (5, 9, 0), "G": (7, 11, 2), "Am": (9, 0, 4)}
+CHORDS = {"C": (0, 4, 7), "A": (9, 1, 4), "Am": (9, 0, 4),
+          "Dm": (2, 5, 9), "F": (5, 9, 0), "G": (7, 11, 2)}     # root first
 NOTE_NAMES = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
 
-RANGES = ((43, 60), (50, 67), (55, 72), (62, 79))     # bass, tenor, alto, soprano
+RANGES = ((40, 60), (48, 67), (55, 74), (60, 81))     # bass, tenor, alto, soprano
 MAX_SPACING = (19, 12, 12)                            # tenor-bass, alto-tenor, soprano-alto
-INVERSION_COST = (0.0, 1.5, 5.0)                      # root, first, second
-DOUBLING_COST = (0.0, 1.5, 0.5)                       # doubled root, third, fifth
-MOTION_WEIGHT = (0.5, 1.0, 1.0, 1.0)                  # the bass may leap more cheaply
-FREE_LEAP, LEAP_COST = 4, 1.5
-MAX_LEAP = (12, 9, 9, 9)
-START_CENTRE = (48, 55, 64, 72)
+
+# Cost = semitones moved by all voices, plus these penalties
+LEAP_LIMIT = 7                                        # a voice moving further than this is a leap
+LEAP_PENALTY = 8
+PARALLEL_FIFTH_PENALTY = 6
+PARALLEL_OCTAVE_PENALTY = 8
 
 
 def note_name(midi: int) -> str:
@@ -33,57 +34,45 @@ def chord_label(chord: str, notes) -> str:
 
 @lru_cache(maxsize=None)
 def voicings(chord: str) -> np.ndarray:
-    pcs = CHORDS[chord]
-    def tones(low, high):
-        return [n for n in range(low, high + 1) if n % 12 in pcs]
-    found = []
-    for bass in tones(*RANGES[0]):
-        for tenor in tones(max(bass + 1, RANGES[1][0]), min(bass + MAX_SPACING[0], RANGES[1][1])):
-            for alto in tones(max(tenor + 1, RANGES[2][0]), min(tenor + MAX_SPACING[1], RANGES[2][1])):
-                for soprano in tones(max(alto + 1, RANGES[3][0]), min(alto + MAX_SPACING[2], RANGES[3][1])):
-                    if {n % 12 for n in (bass, tenor, alto, soprano)} == set(pcs):
-                        found.append((bass, tenor, alto, soprano))
+    """Every valid voicing, closest to the centres of the ranges first.
+
+    The order is the tie-break: argmin returns the first of equally cheap states.
+    """
+    pcs = set(CHORDS[chord])
+    tones = [[n for n in range(low, high + 1) if n % 12 in pcs] for low, high in RANGES]
+    found = [v for v in product(*tones)
+             if all(0 < up - down <= gap for down, up, gap in zip(v, v[1:], MAX_SPACING))
+             and {n % 12 for n in v} == pcs]
+    if not found:
+        raise ValueError(f"chord {chord} has no valid four-part voicing in ranges {RANGES}")
+    centres = [(low + high) / 2 for low, high in RANGES]
+    found.sort(key=lambda v: sum(abs(n - c) for n, c in zip(v, centres)))
     return np.array(found, dtype=np.int64)
 
 
-@lru_cache(maxsize=None)
-def static_cost(chord: str) -> np.ndarray:
-    pcs = CHORDS[chord]
-    costs = []
-    for notes in voicings(chord):
-        degrees = [pcs.index(int(n) % 12) for n in notes]
-        doubled = max(range(3), key=degrees.count)
-        costs.append(INVERSION_COST[degrees[0]] + DOUBLING_COST[doubled])
-    return np.array(costs)
+for _chord in CHORDS:
+    voicings(_chord)        # fail at startup, not in the middle of a performance
 
 
 @lru_cache(maxsize=None)
 def transition_matrix(a: str, b: str) -> np.ndarray:
-    """cost[i, j] from voicing i of chord a to voicing j of chord b; inf = forbidden."""
+    """cost[i, j] of moving from voicing i of chord a to voicing j of chord b."""
     V, W = voicings(a), voicings(b)
     delta = W[None, :, :] - V[:, None, :]
     move = np.abs(delta)
-    cost = (move * np.array(MOTION_WEIGHT)).sum(2) + LEAP_COST * np.maximum(move - FREE_LEAP, 0).sum(2)
-    forbidden = (move > np.array(MAX_LEAP)).any(2)
-    for low in range(4):
-        for high in range(low + 1, 4):
-            before = (V[:, high] - V[:, low]) % 12
-            after = (W[:, high] - W[:, low]) % 12
-            perfect = (before[:, None] == after[None, :]) & np.isin(before, (0, 7))[:, None]
-            similar = np.sign(delta[:, :, low]) == np.sign(delta[:, :, high])
-            forbidden |= perfect & similar & (delta[:, :, low] != 0) & (delta[:, :, high] != 0)
-    cost = cost + static_cost(b)[None, :]
-    cost[forbidden] = np.inf
-    return cost
+    cost = move.sum(2) + LEAP_PENALTY * (move > LEAP_LIMIT).sum(2)
+    for low, high in combinations(range(4), 2):
+        before = (V[:, high] - V[:, low]) % 12
+        after = (W[:, high] - W[:, low]) % 12
+        together = delta[:, :, low] * delta[:, :, high] > 0
+        for interval, penalty in ((7, PARALLEL_FIFTH_PENALTY), (0, PARALLEL_OCTAVE_PENALTY)):
+            cost += penalty * (together & (before == interval)[:, None] & (after == interval)[None, :])
+    return cost.astype(float)
 
 
-@lru_cache(maxsize=None)
 def start_index(chord: str) -> int:
-    """Shared opening rule: root position, closest to a comfortable register."""
-    V = voicings(chord)
-    score = static_cost(chord) + 0.25 * np.abs(V - np.array(START_CENTRE)).sum(1)
-    score[V[:, 0] % 12 != CHORDS[chord][0]] = np.inf
-    return int(np.argmin(score))
+    """Shared opening rule: the voicing closest to the range centres, which sorts first."""
+    return 0
 
 
 def _index_of(chord: str, notes) -> int:
@@ -102,22 +91,24 @@ def next_live(previous, chord: str) -> tuple:
     if last_chord == chord:
         return tuple(last_notes)
     row = transition_matrix(last_chord, chord)[_index_of(last_chord, last_notes)]
-    best = int(np.argmin(row))
-    if not np.isfinite(row[best]):
-        return next_live(None, chord)
-    return _as_tuple(voicings(chord)[best])
+    return _as_tuple(voicings(chord)[np.argmin(row)])
 
 
 def avoided_leap(previous_notes, chord: str, notes):
-    """When an inversion spares the bass a jump, returns (root note, semitones it would have moved)."""
+    """(root note, semitones it would have moved) when an inversion lets the bass stay put.
+
+    Only when the nearest root was 5 or more semitones away and the bass moved at most 2.
+    """
     root = CHORDS[chord][0]
     if notes[0] % 12 == root:
         return None
     before = previous_notes[0]
-    target = min((n for n in range(RANGES[0][0], RANGES[0][1] + 1) if n % 12 == root),
-                 key=lambda n: abs(n - before))
-    would_move, moved = abs(target - before), abs(notes[0] - before)
-    return (target, would_move) if would_move - moved >= 3 else None
+    low, high = RANGES[0]
+    target = min((n for n in range(low, high + 1) if n % 12 == root), key=lambda n: abs(n - before))
+    would_move = abs(target - before)
+    if would_move >= 5 and abs(notes[0] - before) <= 2:
+        return target, would_move
+    return None
 
 
 def solve_live(chords) -> list:
@@ -151,12 +142,8 @@ def solve_exact(chords) -> list:
 
 
 def weighted_cost(chords, notes) -> float:
-    total = 0.0
-    for i in range(1, len(chords)):
-        a, b = chords[i - 1], chords[i]
-        if a != b:
-            total += float(transition_matrix(a, b)[_index_of(a, notes[i - 1]), _index_of(b, notes[i])])
-    return total
+    return float(sum(transition_matrix(a, b)[_index_of(a, x), _index_of(b, y)]
+                     for a, b, x, y in zip(chords, chords[1:], notes, notes[1:])))
 
 
 def raw_motion(notes) -> list:

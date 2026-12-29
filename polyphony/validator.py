@@ -2,16 +2,17 @@
 
 It intentionally imports nothing from the generator and restates the musical rules,
 so a bug in the generator's filters cannot hide itself.
+Hard violations make a voicing invalid; soft penalties only make a move more expensive.
 """
 from itertools import combinations
 
-_TRIADS = {"C": {"C", "E", "G"}, "Dm": {"D", "F", "A"}, "Em": {"E", "G", "B"},
-           "F": {"F", "A", "C"}, "G": {"G", "B", "D"}, "Am": {"A", "C", "E"}}
-_PITCH = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_TRIADS = {"C": {"C", "E", "G"}, "A": {"A", "C#", "E"}, "Am": {"A", "C", "E"},
+           "Dm": {"D", "F", "A"}, "F": {"F", "A", "C"}, "G": {"G", "B", "D"}}
+_PITCH = {"C": 0, "C#": 1, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 _VOICES = ("bass", "tenor", "alto", "soprano")
-_LIMITS = {"bass": (43, 60), "tenor": (50, 67), "alto": (55, 72), "soprano": (62, 79)}
+_LIMITS = {"bass": (40, 60), "tenor": (48, 67), "alto": (55, 74), "soprano": (60, 81)}
 _SPACING = (19, 12, 12)
-_LEAP_LIMIT = (12, 9, 9, 9)
+_LEAP_LIMIT = 7
 
 
 def check_voicing(chord, notes):
@@ -35,12 +36,6 @@ def check_voicing(chord, notes):
             hard.append(f"membership: {voice} is not in {chord}")
     if not wanted <= set(sounding):
         hard.append(f"incomplete: {chord} is missing a chord tone")
-    root = _PITCH[chord[0]]
-    if sounding[0] != root:
-        soft.append("inversion: bass is not the root")
-    third = (root + (3 if chord.endswith("m") else 4)) % 12
-    if sounding.count(third) > 1:
-        soft.append("doubling: third is doubled")
     return hard, soft
 
 
@@ -53,12 +48,10 @@ def check_transition(previous, current):
         together = moves[low] * moves[high] > 0
         if together and before == after and before in (0, 7):
             kind = "octaves" if before == 0 else "fifths"
-            hard.append(f"parallel {kind}: {_VOICES[low]}/{_VOICES[high]}")
-    for i, move in enumerate(moves):
-        if abs(move) > _LEAP_LIMIT[i]:
-            hard.append(f"leap: {_VOICES[i]} moves {abs(move)} semitones")
-        elif abs(move) > 4:
-            soft.append(f"wide motion: {_VOICES[i]} moves {abs(move)} semitones")
+            soft.append(f"parallel {kind}: {_VOICES[low]}/{_VOICES[high]}")
+    for voice, move in zip(_VOICES, moves):
+        if abs(move) > _LEAP_LIMIT:
+            soft.append(f"leap: {voice} moves {abs(move)} semitones")
     return hard, soft
 
 
@@ -67,7 +60,7 @@ def validate_phrase(chords, voicings):
     report = {"hard": [], "soft": []}
     for step, (chord, notes) in enumerate(zip(chords, voicings)):
         hard, soft = check_voicing(chord, notes)
-        if step and chords[step - 1] != chord:
+        if step:
             more_hard, more_soft = check_transition(voicings[step - 1], notes)
             hard, soft = hard + more_hard, soft + more_soft
         report["hard"] += [f"step {step} ({chord}): {m}" for m in hard]

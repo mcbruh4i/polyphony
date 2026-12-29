@@ -18,6 +18,7 @@ MODEL_SHA256 = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1
 SMOKE_TEST = """
 import sys
 from pathlib import Path
+from PySide6.QtWidgets import QApplication
 import mediapipe as mp, numpy as np
 vision = mp.tasks.vision
 options = vision.HandLandmarkerOptions(

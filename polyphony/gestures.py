@@ -7,7 +7,7 @@ from . import config
 
 FINGERS = ((5, 6, 7, 8), (9, 10, 11, 12), (13, 14, 15, 16), (17, 18, 19, 20))
 AMBIGUOUS, FIST = "ambiguous", "fist"
-SHAPE_CHORD = {"1": "C", "2": "Dm", "2t": "Am", "3": "Em", "4": "F", "5": "G"}
+SHAPE_CHORD = {"1": "C", "2": "A", "2t": "Am", "3": "Dm", "4": "F", "5": "G"}
 
 
 def _angle(a, b, c) -> float:
@@ -45,9 +45,9 @@ def features(points: np.ndarray) -> dict:
     # Thumb: how far the tip reaches past the index knuckle along the palm's own axis.
     lateral_axis = (points[5] - points[17]) / max(width, 1.0)
     thumb = float((points[4] - points[5]) @ lateral_axis) / size
-    two = (points[8] + points[12] - points[5] - points[9]) / 2
-    return {"open": openness, "thumb": thumb, "tilt": _from_vertical(two),
-            "roll": _from_vertical(points[9] - wrist), "size": size}
+    # Spec tilt: wrist to the base of the middle finger, against the image vertical.
+    tilt = _from_vertical(points[9] - wrist)
+    return {"open": openness, "thumb": thumb, "tilt": tilt, "roll": tilt, "size": size}
 
 
 class ShapeReader:
@@ -71,6 +71,7 @@ class ShapeReader:
             states.append(value >= config.FINGER_OPEN)
         pattern = tuple(states)
         if pattern == (False, False, False, False):
+            self._tilted = False
             return FIST
         if pattern == (True, False, False, False):
             return "1"
@@ -89,6 +90,11 @@ class ShapeReader:
                 return AMBIGUOUS
             return "5" if self._thumb_out else "4"
         return AMBIGUOUS
+
+
+def right_fist(points: np.ndarray) -> bool:
+    """Stricter than the left-hand fist: every finger must be clearly closed."""
+    return max(features(points)["open"]) <= config.RIGHT_FIST
 
 
 class Debouncer:
@@ -192,4 +198,5 @@ def intensity_for_hands(left: np.ndarray, right: np.ndarray, width: int) -> floa
     size = (palm_size(left) + palm_size(right)) / 2
     low, high = config.SPREAD_RANGE
     high = max(low + 0.5, min(high, config.SPREAD_REACH * width / size))
-    return _ramp(math.dist(palm_center(left), palm_center(right)) / size, (low, high))
+    across = abs(float(palm_center(left)[0] - palm_center(right)[0]))
+    return _ramp(across / size, (low, high))

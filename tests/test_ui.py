@@ -79,14 +79,14 @@ def test_an_inversion_that_avoids_a_leap_is_shown(stage):
         press(stage, key, scan=scan, mods=mods)
         stage.step()
     assert stage.control.chord == "F"
-    assert [(g[3], g[4], g[5]) for g in stage.ghosts] == [(53, 8, "F/A")]
+    assert [(g[3], g[4], g[5]) for g in stage.ghosts] == [(53, 5, "F/C")]
 
 
 def test_keys_work_with_a_persian_layout_on_windows(stage, monkeypatch):
     monkeypatch.setattr(ui, "sys", SimpleNamespace(platform="win32"))
     persian_two, persian_k = 0x06F2, 0x0646                      # what event.key() holds with that layout
     press(stage, persian_two, scan=3, vk=0x32, text="۲")
-    assert stage.control.chord == "Dm"
+    assert stage.control.chord == "A"
     press(stage, persian_two, scan=3, vk=0x32, release=True)
     press(stage, persian_two, scan=3, vk=0x32, mods=Shift)
     assert stage.control.chord == "Am"
@@ -112,6 +112,14 @@ def test_k_on_the_opening_screen_never_opens_the_camera(stage):
     assert stage.started and stage.control.input_mode == "keyboard" and not opened
     press(stage, Key.Key_K, scan=37)
     assert stage.control.input_mode == "camera" and len(opened) == 1
+
+
+def test_a_processing_error_stops_the_sound(stage, monkeypatch):
+    press(stage, Key.Key_1, scan=10)
+    assert stage.control.chord == "C"
+    monkeypatch.setattr(stage.control, "tick", lambda now: (_ for _ in ()).throw(RuntimeError("boom")))
+    stage.step()
+    assert stage.control.chord is None and "Processing error" in stage.control.message
 
 
 def test_missing_sound_card_is_announced(stage):

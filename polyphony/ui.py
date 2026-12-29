@@ -1,7 +1,9 @@
 """The window: turns keys, buttons and vision results into controller calls and keeps the clocks."""
 import sys
 import time
+import traceback
 from collections import deque
+from contextlib import contextmanager
 
 import numpy as np
 from PySide6.QtCore import Qt, QTimer
@@ -13,8 +15,8 @@ from . import music
 from .paint import HISTORY, Scene, font
 
 Key = Qt.Key
-CHORD_KEYS = {Key.Key_1: "C", Key.Key_2: "Dm", Key.Key_3: "Em", Key.Key_4: "F", Key.Key_5: "G",
-              Key.Key_Exclam: "C", Key.Key_At: "Am", Key.Key_NumberSign: "Em", Key.Key_Dollar: "F",
+CHORD_KEYS = {Key.Key_1: "C", Key.Key_2: "A", Key.Key_3: "Dm", Key.Key_4: "F", Key.Key_5: "G",
+              Key.Key_Exclam: "C", Key.Key_At: "Am", Key.Key_NumberSign: "Dm", Key.Key_Dollar: "F",
               Key.Key_Percent: "G"}
 MESSAGE_SECONDS = 8.0
 BUTTON_STYLE = ("QPushButton{color:#eee5ce;background:transparent;border:none;border-bottom:1px solid #3a3f55;"
@@ -96,19 +98,35 @@ class Stage(QWidget):
         self.control.toggle_record(time.monotonic())
 
     def replay(self):
-        self.start()
-        self.control.replay(time.monotonic())
+        with self._stop_on_error():
+            self.start()
+            self.control.replay(time.monotonic())
 
     def optimize(self):
-        self.control.optimize(time.monotonic())
+        with self._stop_on_error():
+            self.control.optimize(time.monotonic())
 
     def ab(self):
-        self.start()
-        self.control.toggle_version(time.monotonic())
+        with self._stop_on_error():
+            self.start()
+            self.control.toggle_version(time.monotonic())
 
     def stop(self):
         self.control.stop(time.monotonic())
         self.publish()
+
+    @contextmanager
+    def _stop_on_error(self):
+        """A failure while processing must never leave a chord ringing."""
+        try:
+            yield
+        except Exception as error:
+            self.stop()
+            message = f"Processing error, sound stopped: {type(error).__name__}: {error}"
+            if message != self._message[0]:
+                traceback.print_exc()
+            self.control.message = message
+            self._message = (message, time.monotonic())    # a repeat shows again after stop() cleared it
 
     def toggle_input(self):
         to_keyboard = self.control.input_mode == "camera"
@@ -128,37 +146,38 @@ class Stage(QWidget):
     def keyPressEvent(self, event):
         if event.isAutoRepeat():
             return
-        key, now = physical_key(event), time.monotonic()
-        if key in CHORD_KEYS:
-            self.start()
-            if self.control.input_mode != "keyboard":
-                self.control.message = "Press K to play from the keyboard"
-                return
-            shifted = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
-            chord = "Am" if key == Key.Key_2 and shifted else CHORD_KEYS[key]
-            self._held[event.nativeScanCode() or key] = chord
-            self.control.key_down(now, chord)
-        elif key in (Key.Key_Up, Key.Key_Down):
-            self.control.step_layers(now, 1 if key == Key.Key_Up else -1)
-        elif key in (Key.Key_Left, Key.Key_Right):
-            self.control.step_intensity(now, 0.1 if key == Key.Key_Right else -0.1)
-        elif key in (Key.Key_Space, Key.Key_Escape):
-            self.stop()
-        elif key == Key.Key_H:
-            self.show_guide = not (self.show_guide and self.guide_alpha > 0.05)
-            self.guide_alpha, self._sounding_since = 1.0, float("inf")      # asked for, so it does not fade
-        elif key == Key.Key_V:
-            self.show_camera = not self.show_camera
-        elif key == Key.Key_F:
-            self.showMaximized() if self.isFullScreen() else self.showFullScreen()
-        elif key == Key.Key_K:
-            self.toggle_input()                    # before start(), so K never opens an unwanted camera
-            self.start()
-        elif key == Key.Key_D:
-            self.show_stats = not self.show_stats
-        elif key == Key.Key_S and self.control.input_mode == "camera":
-            self.control.swap_hands(now)
-        self.publish()
+        with self._stop_on_error():
+            key, now = physical_key(event), time.monotonic()
+            if key in CHORD_KEYS:
+                self.start()
+                if self.control.input_mode != "keyboard":
+                    self.control.message = "Press K to play from the keyboard"
+                    return
+                shifted = event.modifiers() & Qt.KeyboardModifier.ShiftModifier
+                chord = "Am" if key == Key.Key_2 and shifted else CHORD_KEYS[key]
+                self._held[event.nativeScanCode() or key] = chord
+                self.control.key_down(now, chord)
+            elif key in (Key.Key_Up, Key.Key_Down):
+                self.control.step_layers(now, 1 if key == Key.Key_Up else -1)
+            elif key in (Key.Key_Left, Key.Key_Right):
+                self.control.step_intensity(now, 0.1 if key == Key.Key_Right else -0.1)
+            elif key in (Key.Key_Space, Key.Key_Escape):
+                self.stop()
+            elif key == Key.Key_H:
+                self.show_guide = not (self.show_guide and self.guide_alpha > 0.05)
+                self.guide_alpha, self._sounding_since = 1.0, float("inf")      # asked for, so it does not fade
+            elif key == Key.Key_V:
+                self.show_camera = not self.show_camera
+            elif key == Key.Key_F:
+                self.showMaximized() if self.isFullScreen() else self.showFullScreen()
+            elif key == Key.Key_K:
+                self.toggle_input()                    # before start(), so K never opens an unwanted camera
+                self.start()
+            elif key == Key.Key_D:
+                self.show_stats = not self.show_stats
+            elif key == Key.Key_S and self.control.input_mode == "camera":
+                self.control.swap_hands(now)
+            self.publish()
 
     def keyReleaseEvent(self, event):
         if event.isAutoRepeat():
@@ -179,13 +198,17 @@ class Stage(QWidget):
             self.audio.send(c.notes, c.audible_layers, c.intensity, c.release)
 
     def step(self):
-        now = time.monotonic()
+        with self._stop_on_error():
+            self._advance(time.monotonic())
+
+    def _advance(self, now):
         if self.vision:
             result = self.vision.latest
             if result is not None and result.seq != self._seq:
                 self._on_vision(now, result)
             if self.vision.error:
                 error = self.vision.error
+                self.stop()
                 self.toggle_input()
                 self.control.message = error + " Keyboard mode is on."
         was_idle = self.control.idle

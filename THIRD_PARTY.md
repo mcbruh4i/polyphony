@@ -11,6 +11,8 @@ Nothing below is copied into this repository except the landmark coordinates not
 | sounddevice (bundles PortAudio, MIT) | 0.5.6 | MIT | https://python-sounddevice.readthedocs.io |
 | PySide6 Essentials / Qt | 6.9.3 | LGPL-3.0-only or GPL | https://pyside.org |
 | pytest | 9.2.0 | MIT | https://docs.pytest.org |
+| Instrument Serif | bundled `assets/fonts/InstrumentSerif-Regular.ttf` | SIL Open Font License 1.1, see `assets/fonts/OFL-instrumentserif.txt` | https://github.com/Instrument/instrument-serif |
+| IBM Plex Mono | bundled `assets/fonts/IBMPlexMono-Regular.ttf` | SIL Open Font License 1.1, see `assets/fonts/OFL-ibmplexmono.txt` | https://github.com/IBM/plex |
 
 Pulled in by MediaPipe: absl-py (Apache-2.0), flatbuffers (Apache-2.0), matplotlib (matplotlib
 licence), cffi (MIT-0); the 0.10.21 fallback also pulls jax, protobuf, scipy and sentencepiece.

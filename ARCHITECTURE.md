@@ -14,16 +14,15 @@ no webcam). None of it was measured on the target Windows laptop.
 | QPainter glow is cheap | Four wide anti-aliased strokes per path cost 23 ms (720p) to 33 ms (1080p) per frame. | Quarter-resolution glow layer (3-6 ms) plus one crisp stroke. |
 | Array index identifies a hand | It does not. MediaPipe also labels hands as seen in an unmirrored image. | Invert the label on the mirrored frame; track by wrist continuity; `S` swaps. |
 | "Latency" is one number | The 120 ms stability hold dominates gesture latency by design; frame-to-command and device buffering are separate. | Report them separately; never call command latency "heard latency". |
-| Greedy voice leading is good enough | On random phrases the exact search is strictly cheaper in roughly 9 of 10 cases, but on short common ones both are often equal. | Show equality honestly; `F G C` is the reproducible difference. |
-| Root position is enough | It leaves dead-end states (no legal next voicing). | All inversions allowed with penalties; minimum out-degree is 3. |
+| Greedy voice leading is good enough | With the specified cost, `F G C` is equal for both methods. | Show equality honestly. The reproducible difference is `C Am F G` twice: live 34, exact 26. |
+| Parallel fifths must be forbidden | The specification asks for an explicit penalty, not a ban. | Leap over 7 costs 8, a parallel fifth 6, a parallel octave 8. Every chord pair still has a finite move. |
 
 Hidden risks that remain: webcam motion blur and backlight; handedness errors when hands cross
 or are seen from the back; thumb ambiguity between four and five; Windows audio drivers; camera
 open time and exclusive use by other apps.
 
-The specification's section on performance mapping and the start of its voicing section were not
-received. The hand roles, voicing ranges and cost weights here are inferred and live in `config.py`,
-`music.py` and `validator.py`.
+The full specification, including the gesture map and the voicing rules, is now the source of
+the ranges, chord names and cost weights in `config.py`, `music.py` and `validator.py`.
 
 ## 1. Modules and directory
 
@@ -93,9 +92,8 @@ Left hand (chord):
 ```
 SILENT --shape S held 120 ms--> PLAYING(S)
 PLAYING(S) --shape T held 120 ms--> PLAYING(T)
-PLAYING --fist held 80 ms--> SILENT (150 ms release)
-PLAYING --ambiguous--> PLAYING (hold, restart the candidate timer)
-PLAYING --left hand absent > 450 ms, or no frames > 400 ms--> SILENT
+PLAYING --fist of either hand held 80 ms--> SILENT (40 ms release)
+PLAYING --ambiguous or left hand absent or no frames for 300 ms--> SILENT
 any --Stop/Space--> SILENT, and the held shape is ignored until it changes
 ```
 
@@ -116,23 +114,23 @@ Open if `o ≥ 0.70`, closed if `o ≤ 0.45`, otherwise ambiguous.
 **Thumb.** `u = (p4 − p5)·ê / s`, `ê` = unit(p5 − p17), `s = max(|p9−p0|, 1.05|p5−p17|)`.
 Five if `u ≥ 0.15`, four if `u ≤ 0`, otherwise keep the previous answer.
 
-**Tilt.** Angle from vertical of mean(tips 8, 12) − mean(MCP 5, 9); enter Am at 30°, leave at 20°.
-**Raised hand.** `|roll(p9 − p0)| ≤ 60°`, else ambiguous.
+**Tilt.** Angle from vertical of the wrist to the middle-finger base (`p9 − p0`); enter Am at 25°, leave below 15°. The sign does not matter.
+**Raised hand.** `|tilt| ≤ 80°`, else ambiguous. A deliberate Am lean stays inside that limit.
 
-**Voicing state.** `(b,t,a,s)` with ranges 43-60, 50-67, 55-72, 62-79; strictly ascending; spacing
-≤ 19, 12, 12; all three chord tones present. 41-57 states per chord.
+**Voicing state.** `(b,t,a,s)` with ranges 40-60, 48-67, 55-74, 60-81; strictly ascending; spacing
+≤ 19, 12, 12; all three chord tones present. 60-70 states per chord.
 
 **Transition cost** from `v` to `w`, `δ = |w − v|`:
 
 ```
-c = Σ wᵢδᵢ + 1.5·Σ max(δᵢ − 4, 0) + inversion(w) + doubling(w)
-w = (0.5, 1, 1, 1)   inversion root/1st/2nd = 0/1.5/5   doubled root/3rd/5th = 0/1.5/0.5
-c = ∞ if any δᵢ exceeds (12, 9, 9, 9) or parallel fifths/octaves (both move the same way)
+c = Σ δᵢ + 8·(number of voices with δᵢ > 7) + 6·parallel fifths + 8·parallel octaves
 ```
 
-**Exact solution.** Shortest path over the lattice (Viterbi), O(N·S²) with S ≤ 57; 250 chords took
-2.5 ms. Matrices are cached per chord pair. Both solvers share states, cost and opening voicing
-(root position nearest 48-55-64-72), and restart after every silence.
+Parallel motion is a penalty, not a ban. Ties take the candidate closest to the range centres.
+
+**Exact solution.** Shortest path over the lattice (Viterbi). Matrices are cached per chord pair.
+Both solvers share states, cost and opening voicing (closest to the range centres), and restart
+after every silence.
 
 **Synthesis.** Linear-interpolated wavetables (2048), continuous phase, mid plus a detuned side
 copy. Gain per voice `e²·level·L_v`, `e` linear attack 70 ms, release 150 or 350 ms, ramped per
@@ -191,7 +189,7 @@ verified by SHA-256 and loaded from a byte buffer (MediaPipe cannot open non-ASC
 | Failure | Behaviour |
 |---|---|
 | No camera / camera stops / model missing / tracker error | message, automatic keyboard mode |
-| Frames stall | release after 400 ms |
+| Frames stall | release after 300 ms |
 | No audio device or it stops | message; visuals, recording and optimisation continue (restart to retry) |
 | UI freezes or crashes | audio watchdog releases after 0.5 s; audio process exits with its parent |
 | Corrupt or missing take | rejected with a message |
@@ -202,7 +200,7 @@ verified by SHA-256 and loaded from a byte buffer (MediaPipe cannot open non-ASC
 `pytest` covers: C→Am→F→G from landmarks, real MediaPipe sample landmarks, tilt jitter, single
 change on a 2 s hold, fist / absence / stall / Stop, role tracking; every state has a legal move for
 every chord pair, validator negative cases, generator and validator agreement on random pairs,
-exact ≤ live on 200 random phrases, brute-force optimality, the `F G C` difference; numerical silence
+exact ≤ live on 200 random phrases, brute-force optimality, the `C Am F G` twice difference; numerical silence
 after release, click detector with a negative control, held voices; take round-trip and rejection.
 
 Manual, on the target laptop: camera gestures in real light, both hands crossing, `tools/check_audio.py`,

@@ -13,7 +13,8 @@ def main() -> None:
     control = Controller("keyboard")
     control.recorder.start(0.0, control.state())
     now = 0.5
-    for phrase in (("F", "G", "C"), ("C", "Am", "F", "G", "C", "Am", "F", "G")):
+    # C Am F G twice is the reproducible live-versus-exact difference under the current cost.
+    for phrase in (("C", "Am", "F", "G"), ("C", "Am", "F", "G", "C", "Am", "F", "G")):
         held = None
         for chord in phrase:
             control.key_down(now, chord)

@@ -36,7 +36,7 @@ def test_save_load_roundtrip(tmp_path):
 
 
 def test_optimizing_keeps_timing_silences_and_dynamics():
-    take = keyboard_take(["F", "G", "C", "F", "G", "C"], gap_after=(2,))
+    take = keyboard_take(["C", "Dm", "A", "C", "Dm", "A"], gap_after=(2,))
     result = recording.compare(take)
     for version in ("live", "exact"):
         events = result[version]["take"]["events"]

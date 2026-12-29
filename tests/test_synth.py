@@ -41,6 +41,15 @@ def test_release_reaches_numerical_silence():
     assert np.abs(tail[int(0.2 * RATE):]).max() == 0.0
 
 
+def test_a_fist_fade_reaches_numerical_silence():
+    synth = Synth(RATE)
+    synth.set(C, 4, 1.0)
+    play(synth, 0.5)
+    synth.set(None, 0, 1.0, release=0.04)
+    tail = play(synth, 0.2)
+    assert np.abs(tail[int(0.08 * RATE):]).max() == 0.0
+
+
 def test_no_click_on_change_even_mid_crossfade():
     synth = Synth(RATE)
     synth.set(C, 4, 1.0)

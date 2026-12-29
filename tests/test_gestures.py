@@ -4,7 +4,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from polyphony import gestures
+from polyphony import config, gestures
 from polyphony.controller import Controller
 
 from .hands import POSES, detection, make_hand
@@ -46,15 +46,19 @@ def test_required_sequence_c_am_f_g():
     assert seen == ["C", "Am", "F", "G"]
 
 
+def test_two_upright_fingers_are_a_major():
+    assert gestures.SHAPE_CHORD[gestures.ShapeReader().read(make_hand(**POSES["A"]))] == "A"
+
+
 def test_tilt_jitter_does_not_flap():
     control, now = Controller(), 10.0
-    now, changes = feed(control, now, [detection("Dm")], 0.4)
+    now, changes = feed(control, now, [detection("A")], 0.4)
     rng = np.random.default_rng(1)
-    for _ in range(90):                              # jitter straddling the 30 degree entry line
-        control.on_hands(now, [detection("Dm", tilt=30 + rng.uniform(-6, 6))], 640, 480)
+    for _ in range(90):                              # jitter straddling the 25 degree entry line
+        control.on_hands(now, [detection("A", lean=25 + rng.uniform(-6, 6))], 640, 480)
         changes += [control.chord] if control.chord != changes[-1] else []
         now += FRAME
-    assert changes in (["Dm"], ["Dm", "Am"])
+    assert changes in (["A"], ["A", "Am"])
 
 
 def test_held_pose_changes_chord_exactly_once():
@@ -74,11 +78,14 @@ def test_chord_waits_for_about_120_ms():
 def test_ambiguous_holds_absent_releases_after_grace_fist_cuts():
     control = Controller()
     now, _ = feed(control, 10.0, [detection("C")], 0.4)
-    now, changes = feed(control, now, [detection(fingers=(1, 0, 1, 0))], 1.0)
+    now, changes = feed(control, now, [detection(fingers=(1, 0, 1, 0))], 0.2)
     assert changes == [] and control.shape == gestures.AMBIGUOUS
-    now, changes = feed(control, now, [], 0.3)
+    now, changes = feed(control, now, [detection(fingers=(1, 0, 1, 0))], 0.2)
+    assert changes == [None]
+    now, _ = feed(control, now, [detection("C")], 0.2)
+    now, changes = feed(control, now, [], 0.2)
     assert changes == []
-    now, changes = feed(control, now, [], 0.3)
+    now, changes = feed(control, now, [], 0.2)
     assert changes == [None]
     now, _ = feed(control, now, [detection("C")], 0.4)
     _, changes = feed(control, now, [detection("fist")], 0.2)
@@ -88,7 +95,7 @@ def test_ambiguous_holds_absent_releases_after_grace_fist_cuts():
 def test_frame_stall_releases():
     control = Controller()
     now, _ = feed(control, 10.0, [detection("G")], 0.4)
-    control.tick(now + 0.6)
+    control.tick(now + 0.31)
     assert control.chord is None
 
 
@@ -145,14 +152,14 @@ def test_stop_survives_misread_frames(misread_frames):
     now, _ = feed(control, 10.0, [detection("C")], 0.5)
     control.stop(now)
     now, _ = feed(control, now, [detection("C")], 0.3)
-    now, _ = feed(control, now, [detection("Dm")], misread_frames * FRAME)
+    now, _ = feed(control, now, [detection("A")], misread_frames * FRAME)
     _, changes = feed(control, now, [detection("C")], 1.0)
     assert changes == []
 
 
 @pytest.mark.parametrize("at_stop,afterwards", [
     (detection(fingers=(1, 0, 1, 0)), detection("C")),          # unreadable frame, pose still held
-    (detection("Dm"), detection("Dm")),                         # half way into the next chord
+    (detection("A"), detection("A")),                           # half way into the next chord
 ])
 def test_stop_at_an_awkward_moment_stays_silent(at_stop, afterwards):
     control = Controller()
@@ -191,16 +198,14 @@ def test_one_bad_label_on_a_lone_hand_changes_nothing():
     control = Controller()
     now, _ = feed(control, 10.0, [detection("C", center=(200, 150))], 0.5)
     control.on_hands(now, [swapped(detection("C", center=(200, 150)))], 640, 480)
-    assert list(control.hands) == ["left"] and control.layers == 1
+    assert list(control.hands) == ["left"] and control.layers == 4
 
 
 @pytest.mark.parametrize("angle", [35, 50, 65, 75])
 def test_am_works_when_the_whole_hand_leans(angle):
-    points = make_hand(fingers=(1, 1, 0, 0))
-    turn = np.radians(angle)
-    matrix = np.array(((np.cos(turn), -np.sin(turn)), (np.sin(turn), np.cos(turn))))
-    leaning = ((points - points[0]) @ matrix.T + points[0]).astype(np.float32)
+    leaning = make_hand(fingers=(1, 1, 0, 0), lean=angle)
     assert gestures.ShapeReader().read(leaning) == "2t"
+    assert gestures.ShapeReader().read(make_hand(fingers=(1, 1, 0, 0), lean=-angle)) == "2t"
 
 
 def test_same_arm_movement_sounds_the_same_near_and_far():
@@ -213,6 +218,33 @@ def test_same_arm_movement_sounds_the_same_near_and_far():
                                  detection("G", "right", (320 + half, 300), size=palm)], 0.8)
             results.append(control.intensity)
     assert max(results[0::2]) < 0.2 and min(results[1::2]) > 0.95
+
+
+def test_left_hand_alone_plays_all_four_voices_at_medium_level():
+    control = Controller()
+    feed(control, 10.0, [detection("C")], 0.5)
+    assert control.chord == "C" and control.layers == 4 and control.intensity == config.LEFT_ONLY_INTENSITY
+
+
+def test_losing_the_right_hand_keeps_the_last_level():
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C"), detection("G", "right", (520, 300))], 0.6)
+    level, layers = control.intensity, control.layers
+    now, _ = feed(control, now, [detection("C")], 0.4)
+    assert control.layers == layers and abs(control.intensity - level) < 0.05
+
+
+def test_a_right_hand_fist_silences_and_a_relaxed_right_hand_does_not():
+    control = Controller()
+    now, _ = feed(control, 10.0, [detection("C"), detection("G", "right", (480, 300))], 0.5)
+    assert control.chord == "C"
+    now, changes = feed(control, now, [detection("C"), detection("fist", "right", (480, 300))], 0.2)
+    assert changes == [None] and control.release == 0.04
+    now, _ = feed(control, now, [detection("C"), detection("G", "right", (480, 300))], 0.3)
+    assert control.chord is None                               # the held left pose does not restart by itself
+    now, _ = feed(control, now, [detection("fist"), detection("G", "right", (480, 300))], 0.2)
+    _, changes = feed(control, now, [detection("F"), detection("G", "right", (480, 300))], 0.4)
+    assert changes == ["F"]
 
 
 def test_the_next_visitor_starts_from_one_voice():

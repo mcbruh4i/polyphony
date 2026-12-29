@@ -4,8 +4,8 @@ import math
 import numpy as np
 
 
-def make_hand(fingers=(1, 0, 0, 0), thumb=False, tilt=0.0, center=(320.0, 360.0), side="left", size=90.0):
-    """fingers: index..pinky extended flags. tilt rotates the raised fingers, in degrees."""
+def make_hand(fingers=(1, 0, 0, 0), thumb=False, tilt=0.0, lean=0.0, center=(320.0, 360.0), side="left", size=90.0):
+    """fingers: index..pinky extended flags. lean rotates the whole hand, in degrees."""
     mirror = 1.0 if side == "left" else -1.0       # left hand: index on the right half of the palm
     points = np.zeros((21, 2))
     points[0] = (0, 0)
@@ -32,12 +32,16 @@ def make_hand(fingers=(1, 0, 0, 0), thumb=False, tilt=0.0, center=(320.0, 360.0)
         points[3], points[4] = (0.30, -0.70), (0.08, -0.72)
     points *= size
     points[:, 0] *= mirror
+    if lean:
+        angle = math.radians(lean)
+        rotation = np.array(((math.cos(angle), -math.sin(angle)), (math.sin(angle), math.cos(angle))))
+        points = points @ rotation.T
     return (points + np.array(center)).astype(np.float32)
 
 
 POSES = {
-    "C": dict(fingers=(1, 0, 0, 0)), "Dm": dict(fingers=(1, 1, 0, 0)),
-    "Am": dict(fingers=(1, 1, 0, 0), tilt=45), "Em": dict(fingers=(1, 1, 1, 0)),
+    "C": dict(fingers=(1, 0, 0, 0)), "A": dict(fingers=(1, 1, 0, 0)),
+    "Am": dict(fingers=(1, 1, 0, 0), lean=40), "Dm": dict(fingers=(1, 1, 1, 0)),
     "F": dict(fingers=(1, 1, 1, 1)), "G": dict(fingers=(1, 1, 1, 1), thumb=True),
     "fist": dict(fingers=(0, 0, 0, 0)),
 }
